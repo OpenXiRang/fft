@@ -1,0 +1,61 @@
+name: fft
+version: 0.1.0
+spec: '0.3'
+kind: ip
+lang: bsv
+identity:
+  slug: fft-xirang-bsv
+  display_name: Fixed-Point Complex FFT Processor
+  summary: Radix-2 complex Q1.15 FFT and optional IFFT processor with programmable transform points.
+  category: dsp
+  subcategories:
+  - fft
+  - dsp
+  ip_family: fft
+  integration_profile:
+  - apb4-slave
+  maturity: simulated
+contract:
+  version: 1
+  ctrl:
+    shape: flat
+    aw: 8
+    dw: 32
+  irq:
+  - name: irq
+    kind: level
+params:
+  points:
+    type: int
+    default: 16
+    range: [8, 32]
+features:
+  ifft:
+    type: bool
+    default: true
+    desc: Support inverse complex FFT transform
+test:
+  unused:
+  - re_wr_wr
+  - re_wr_wr_val
+  - im_wr_wr
+  - im_wr_wr_val
+  - cmd_wr
+  - cmd_wr_val
+  extra:
+  - points: 8
+    ifft: false
+  - points: 16
+    ifft: true
+emit:
+- kind: bsv
+  package: Fft
+  module: mkFft
+  config_type: FftCfg
+  interface: FftIfc
+  ctrl: regs
+- kind: verilog-flat
+  bus: apb4
+deps:
+  hwcore: ^0.1
+  amba: ^0.1

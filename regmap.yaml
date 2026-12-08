@@ -1,0 +1,49 @@
+ip: fft
+contract: { aw: 8, dw: 32 }
+base: 0x10031000
+size: 0x100
+regs:
+  - name: ctrl
+    offset: 0x00
+    desc: Control ([0] enable, [1] irq_en)
+    fields: [{ name: val, width: 32, sw: rw, hw: r, reset: 1 }]
+  - name: idx
+    offset: 0x04
+    desc: Sample/bin index
+    fields: [{ name: val, width: 32, sw: rw, hw: r, reset: 0 }]
+  - name: re_wr
+    offset: 0x08
+    desc: Write signed input real sample at idx
+    fields: [{ name: val, width: 32, sw: w, hw: na, swmod: true, wrdata: true, reset: 0 }]
+  - name: im_wr
+    offset: 0x0C
+    desc: Write signed input imag sample at idx
+    fields: [{ name: val, width: 32, sw: w, hw: na, swmod: true, wrdata: true, reset: 0 }]
+  - name: cmd
+    offset: 0x10
+    desc: Command (1 forward_fft, 2 inverse_ifft)
+    fields: [{ name: val, width: 32, sw: w, hw: na, swmod: true, wrdata: true, reset: 0 }]
+  - name: re_out
+    offset: 0x14
+    desc: Transformed real bin at idx
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: im_out
+    offset: 0x18
+    desc: Transformed imag bin at idx
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: sts
+    offset: 0x1C
+    desc: Status ([0] busy, [1] done)
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: arch_id
+    offset: 0xF4
+    desc: Architecture identifier
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: cap
+    offset: 0xF8
+    desc: Hardware capability mask
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: version
+    offset: 0xFC
+    desc: IP version identifier
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
