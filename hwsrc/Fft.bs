@@ -1,0 +1,173 @@
+package Fft(
+  FftCfg(..),
+  FftIfc(..),
+  mkFft
+) where
+
+import qualified Vector
+import qualified List
+import ConfigReg
+import RegIf
+import FftRegs
+
+struct FftCfg =
+  ifft :: Bool
+
+interface (FftIfc :: # -> # -> # -> *) aw dw points =
+  regs :: RegIf aw dw
+  irq  :: Bool {-# always_ready #-}
+
+struct Cpx =
+  re :: Int 32
+  im :: Int 32
+
+twiddle32 :: Bit 5 -> Cpx
+twiddle32 k = case k of
+  0  -> Cpx { re = 16384;  im = 0 }
+  1  -> Cpx { re = 16069;  im = 0 - 3196 }
+  2  -> Cpx { re = 15137;  im = 0 - 6270 }
+  3  -> Cpx { re = 13623;  im = 0 - 9102 }
+  4  -> Cpx { re = 11585;  im = 0 - 11585 }
+  5  -> Cpx { re = 9102;   im = 0 - 13623 }
+  6  -> Cpx { re = 6270;   im = 0 - 15137 }
+  7  -> Cpx { re = 3196;   im = 0 - 16069 }
+  8  -> Cpx { re = 0;      im = 0 - 16384 }
+  9  -> Cpx { re = 0 - 3196;  im = 0 - 16069 }
+  10 -> Cpx { re = 0 - 6270;  im = 0 - 15137 }
+  11 -> Cpx { re = 0 - 9102;  im = 0 - 13623 }
+  12 -> Cpx { re = 0 - 11585; im = 0 - 11585 }
+  13 -> Cpx { re = 0 - 13623; im = 0 - 9102 }
+  14 -> Cpx { re = 0 - 15137; im = 0 - 6270 }
+  15 -> Cpx { re = 0 - 16069; im = 0 - 3196 }
+  16 -> Cpx { re = 0 - 16384; im = 0 }
+  17 -> Cpx { re = 0 - 16069; im = 3196 }
+  18 -> Cpx { re = 0 - 15137; im = 6270 }
+  19 -> Cpx { re = 0 - 13623; im = 9102 }
+  20 -> Cpx { re = 0 - 11585; im = 11585 }
+  21 -> Cpx { re = 0 - 9102;  im = 13623 }
+  22 -> Cpx { re = 0 - 6270;  im = 15137 }
+  23 -> Cpx { re = 0 - 3196;  im = 16069 }
+  24 -> Cpx { re = 0;      im = 16384 }
+  25 -> Cpx { re = 3196;   im = 16069 }
+  26 -> Cpx { re = 6270;   im = 15137 }
+  27 -> Cpx { re = 9102;   im = 13623 }
+  28 -> Cpx { re = 11585;  im = 11585 }
+  29 -> Cpx { re = 13623;  im = 9102 }
+  30 -> Cpx { re = 15137;  im = 6270 }
+  _  -> Cpx { re = 16069;  im = 3196 }
+
+cpxMac :: Bool -> Cpx -> Cpx -> Cpx -> Cpx
+cpxMac inv acc x tw =
+  let s  :: Int 32 = if inv then 0 - tw.im else tw.im
+      tr :: Int 32 = (x.re * tw.re - x.im * s) >> 14
+      ti :: Int 32 = (x.re * s + x.im * tw.re) >> 14
+  in Cpx { re = acc.re + tr; im = acc.im + ti }
+
+mkCRegPair :: (IsModule m c, Bits a sa) => a -> m (Reg a, Reg a)
+mkCRegPair v = do
+  arr :: Array (Reg a) <- mkCReg 2 v
+  return (primSelectFn noPosition arr 0, primSelectFn noPosition arr 1)
+
+mkFft :: (IsModule m c, Mul (TDiv dw 8) 8 dw, Add _a 8 aw, Add _w0 32 dw) =>
+         FftCfg -> m (FftIfc aw dw points)
+mkFft cfg =
+  module
+    r :: FftRegsIfc aw dw <- liftModule mkFftRegs
+
+    let nPts :: Integer = valueOf points
+        angScale :: Bit 10 = fromInteger (32 `div` nPts)
+        np16 :: Bit 16 = fromInteger nPts
+
+    inRe  :: Vector.Vector points (Reg (Int 32)) <- Vector.replicateM (mkConfigReg 0)
+    inIm  :: Vector.Vector points (Reg (Int 32)) <- Vector.replicateM (mkConfigReg 0)
+    outRe :: Vector.Vector points (Reg (Int 32)) <- Vector.replicateM (mkConfigReg 0)
+    outIm :: Vector.Vector points (Reg (Int 32)) <- Vector.replicateM (mkConfigReg 0)
+
+    kR     :: Reg (Bit 6)  <- mkConfigReg 0
+    jR     :: Reg (Bit 6)  <- mkConfigReg 0
+    accReR :: Reg (Int 32) <- mkConfigReg 0
+    accImR :: Reg (Int 32) <- mkConfigReg 0
+    invR   :: Reg Bool     <- mkConfigReg False
+    busyR  :: Reg Bool     <- mkConfigReg False
+    doneR  :: Reg Bool     <- mkConfigReg False
+
+    (cmdP0, cmdP1) <- mkCRegPair False
+    (cmdV0, cmdV1) <- mkCRegPair (0 :: Bit 8)
+
+    let rdRe :: Int 32 =
+          List.foldr (\ i acc -> if r.idx == fromInteger i then readReg ((Vector.!!) outRe i) else acc) 0 (List.upto 0 (nPts - 1))
+        rdIm :: Int 32 =
+          List.foldr (\ i acc -> if r.idx == fromInteger i then readReg ((Vector.!!) outIm i) else acc) 0 (List.upto 0 (nPts - 1))
+        rf :: RegIf aw dw =
+          interface RegIf
+            access req = do
+              let a :: Bit 8 = truncate req.addr
+              if req.write && r.ctrl[0:0] == 1 then action
+                let v :: Bit 32 = truncate req.wdata
+                if a == 0x08 then
+                  List.joinActions (List.map (\ i ->
+                    if r.idx == fromInteger i then ((Vector.!!) inRe i) := unpack v else noAction)
+                    (List.upto 0 (nPts - 1)))
+                else if a == 0x0C then
+                  List.joinActions (List.map (\ i ->
+                    if r.idx == fromInteger i then ((Vector.!!) inIm i) := unpack v else noAction)
+                    (List.upto 0 (nPts - 1)))
+                else if a == 0x10 && v[7:0] /= 0 then action
+                  cmdP1 := True
+                  cmdV1 := v[7:0]
+                else noAction
+              else noAction
+              r.regs.access req
+
+    rules
+      {-# ASSERT fire when enabled #-}
+      {-# ASSERT no implicit conditions #-}
+      "drive_regs": when True ==> action
+        r.arch_id_in 0x06000071
+        r.cap_in ((0 :: Bit 15) ++ pack cfg.ifft ++ np16)
+        r.version_in 0x00010000
+        r.re_out_in (pack rdRe)
+        r.im_out_in (pack rdIm)
+        r.sts_in ((0 :: Bit 30) ++ pack doneR ++ pack busyR)
+
+      "step_fft": when True ==> action
+        if busyR then action
+          let xr :: Int 32 = List.foldr (\ i acc -> if jR == fromInteger i then readReg ((Vector.!!) inRe i) else acc) 0 (List.upto 0 (nPts - 1))
+              xi :: Int 32 = List.foldr (\ i acc -> if jR == fromInteger i then readReg ((Vector.!!) inIm i) else acc) 0 (List.upto 0 (nPts - 1))
+              prod :: Bit 10 = zeroExtend kR * zeroExtend jR
+              twIdx :: Bit 5 = truncate ((prod * angScale) & 0x1F)
+              nx :: Cpx = cpxMac invR (Cpx { re = accReR; im = accImR }) (Cpx { re = xr; im = xi }) (twiddle32 twIdx)
+          if jR + 1 >= fromInteger nPts then action
+            let finR :: Int 32 = if invR then nx.re / fromInteger nPts else nx.re
+                finI :: Int 32 = if invR then nx.im / fromInteger nPts else nx.im
+            List.joinActions (List.map (\ i ->
+              if kR == fromInteger i then action
+                ((Vector.!!) outRe i) := finR
+                ((Vector.!!) outIm i) := finI
+              else noAction) (List.upto 0 (nPts - 1)))
+            accReR := 0
+            accImR := 0
+            jR     := 0
+            if kR + 1 >= fromInteger nPts then action
+              busyR := False
+              doneR := True
+            else
+              kR := kR + 1
+          else action
+            accReR := nx.re
+            accImR := nx.im
+            jR     := jR + 1
+        else if cmdP0 then action
+          cmdP0  := False
+          invR   := (cmdV0 == 0x2 && cfg.ifft)
+          kR     := 0
+          jR     := 0
+          accReR := 0
+          accImR := 0
+          busyR  := True
+          doneR  := False
+        else noAction
+
+    interface
+      regs = rf
+      irq  = doneR && r.ctrl[1:1] == 1
